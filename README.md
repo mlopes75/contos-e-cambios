@@ -1,5 +1,7 @@
 # 🛡️ Contos & Câmbios
 
+> 🌐 **[Abrir Aplicação Online — Contos & Câmbios](https://github.io)**
+
 > **Conversor cambial em tempo real que descongela o Escudo Português e os Contos de ontem frente à inflação do Euro, do Ouro e das principais divisas globais.**
 
 Um webapp leve e reativo desenvolvido em **Flutter Web** para conversão de moedas em tempo real, com letreiro contínuo de cotações (*ticker*), inversão instantânea de moeda base, cotação do grama de ouro (24k) e uma secção dedicada à **Memória do Escudo Português (`PTE`) e aos Contos** — comparando a indexação oficial de 1999 (`1 EUR = 200,482 PTE`) com o valor presumido atual corrigido pela inflação acumulada (+86,96%, referência INE / DECO Proteste).
