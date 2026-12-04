@@ -25,7 +25,7 @@ jobs:
 
           FICHEIRO_JSON = "docs/config.json"
           SERIES_ID = "12559545"  # IPC Total Portugal (BPstat / INE)
-          BASE_URL = "https://bportugal.pt"
+          BASE_URL = "https://bpstat.bportugal.pt/data/v1" 
 
           # 1. Obter metadados da série (domain_id e dataset_id)
           req_meta = urllib.request.urlopen(
@@ -68,6 +68,7 @@ jobs:
       - name: Gravar alteração em docs/config.json se houver novos dados
         run: |
           git config --local user.email "github-actions[bot]@https://github.com"
+
           git config --local user.name "github-actions[bot]"
           git add docs/config.json
           git diff --quiet && git diff --staged --quiet || (git commit -m "chore: atualizar inflação mensal via BPstat" && git push)
