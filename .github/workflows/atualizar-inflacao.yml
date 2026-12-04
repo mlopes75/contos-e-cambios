@@ -1,0 +1,73 @@
+name: Atualizar Inflação BPstat (Mensal)
+
+on:
+  schedule:
+    # Corre automaticamente no dia 15 de cada mês às 10:00 UTC
+    - cron: '0 10 15 * *'
+  workflow_dispatch: # Permite testar manualmente na aba "Actions"
+
+permissions:
+  contents: write
+
+jobs:
+  atualizar-config:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Fazer checkout do repositório
+        uses: actions/checkout@v4
+
+      - name: Consultar API do Banco de Portugal e atualizar docs/config.json
+        run: |
+          python3 - << 'EOF'
+          import json
+          import urllib.request
+
+          FICHEIRO_JSON = "docs/config.json"
+          SERIES_ID = "12559545"  # IPC Total Portugal (BPstat / INE)
+          BASE_URL = "https://bportugal.pt"
+
+          # 1. Obter metadados da série (domain_id e dataset_id)
+          req_meta = urllib.request.urlopen(
+              f"{BASE_URL}/series/?lang=PT&series_ids={SERIES_ID}",
+              timeout=15
+          )
+          meta = json.loads(req_meta.read().decode("utf-8"))[0]
+          domain_id = meta["domain_ids"][0]
+          dataset_id = meta["dataset_id"]
+
+          # 2. Obter os dados históricos em formato JSON-stat
+          data_url = f"{BASE_URL}/domains/{domain_id}/datasets/{dataset_id}?lang=PT&series_ids={SERIES_ID}"
+          req_data = urllib.request.urlopen(data_url, timeout=15)
+          json_stat = json.loads(req_data.read().decode("utf-8"))
+
+          datas = list(json_stat["dimension"]["reference_date"]["category"]["index"].keys())
+          valores = json_stat["value"]
+
+          # 3. Calcular o fator acumulado desde Janeiro de 1999 até ao último mês publicado
+          idx_1999 = datas.index("1999-01-31")
+          indice_1999 = float(valores[idx_1999])
+          ultimo_indice = float(valores[-1])
+
+          fator = round(ultimo_indice / indice_1999, 4)
+          percentual = (fator - 1) * 100
+          percentual_texto = f"+{percentual:.2f}%".replace(".", ",")
+
+          resultado = {
+              "fatorInflacaoEuro": fator,
+              "percentualTexto": percentual_texto
+          }
+
+          with open(FICHEIRO_JSON, "w", encoding="utf-8") as f:
+              json.dump(resultado, f, indent=2, ensure_ascii=False)
+              f.write("\n")
+
+          print(f"Atualizado com sucesso ({datas[-1]}): {resultado}")
+          EOF
+
+      - name: Gravar alteração em docs/config.json se houver novos dados
+        run: |
+          git config --local user.email "github-actions[bot]@https://github.com"
+          git config --local user.name "github-actions[bot]"
+          git add docs/config.json
+          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: atualizar inflação mensal via BPstat" && git push)
