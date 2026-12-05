@@ -2,7 +2,6 @@ name: Atualizar Inflação BPstat (Mensal)
 
 on:
   schedule:
-    # Executa no dia 15 de cada mês às 10:00 UTC
     - cron: '0 10 15 * *'
   workflow_dispatch:
 
@@ -12,145 +11,104 @@ permissions:
 jobs:
   atualizar-config:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Fazer checkout do repositório
-        uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v5
 
-      - name: Consultar BPstat e atualizar docs/config.json
-        shell: bash
+      - name: Preparar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Consultar BPstat e atualizar config.json
         run: |
-          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install pyjstat pandas requests
 
-          python3 - <<'PYTHON'
+          python <<'PYTHON'
           import json
-          import urllib.request
           from pathlib import Path
+          import pandas as pd
+          import requests
+          from pyjstat import pyjstat
 
           SERIES_ID = "12559545"
           BASE_URL = "https://bpstat.bportugal.pt/data/v1"
-          OUTPUT_FILE = Path("docs/config.json")
-          BASE_DATE = "1999-01-31"
-
+          DATA_BASE = pd.Timestamp("1999-01-31")
+          FICHEIRO = Path("docs/config.json")
           HEADERS = {
-              "User-Agent": "Mozilla/5.0 (compatible; GitHubActions/1.0)",
+              "User-Agent": "Mozilla/5.0 (compatible; BPstatGitHubAction/1.0)",
               "Accept": "application/json",
           }
 
-          def pedir_json(url):
-              request = urllib.request.Request(url, headers=HEADERS)
-              with urllib.request.urlopen(request, timeout=30) as response:
-                  return json.loads(response.read().decode("utf-8"))
+          # 1. Metadados oficiais da série
+          url_meta = f"{BASE_URL}/series/?lang=PT&series_ids={SERIES_ID}"
+          r = requests.get(url_meta, headers=HEADERS, timeout=30)
+          r.raise_for_status()
+          metadados = r.json()
 
-          def obter_datas(index_data):
-              # JSON-stat pode devolver category.index como lista ou dicionário.
-              if isinstance(index_data, list):
-                  return index_data
+          if not metadados:
+              raise RuntimeError(f"BPstat não encontrou a série {SERIES_ID}")
 
-              if isinstance(index_data, dict):
-                  return sorted(index_data.keys(), key=lambda data: index_data[data])
-
-              raise RuntimeError(
-                  "Formato inesperado em reference_date.category.index: "
-                  + type(index_data).__name__
-              )
-
-          def obter_valores(raw_values, quantidade):
-              if isinstance(raw_values, list):
-                  return raw_values
-
-              if isinstance(raw_values, dict):
-                  return [raw_values.get(str(i)) for i in range(quantidade)]
-
-              raise RuntimeError(
-                  "Formato inesperado em json_stat['value']: "
-                  + type(raw_values).__name__
-              )
-
-          # 1. Consultar metadados da série
-          meta_url = (
-              f"{BASE_URL}/series/"
-              f"?lang=PT&series_ids={SERIES_ID}"
-          )
-          metadados = pedir_json(meta_url)
-
-          if not isinstance(metadados, list) or not metadados:
-              raise RuntimeError(
-                  f"Resposta inesperada nos metadados: {metadados!r}"
-              )
-
-          meta = metadados[0]
-          domain_ids = meta.get("domain_ids") or []
-          dataset_id = meta.get("dataset_id")
-
+          serie = metadados[0]
+          domain_ids = serie.get("domain_ids") or []
+          dataset_id = serie.get("dataset_id")
           if not domain_ids or not dataset_id:
-              raise RuntimeError(
-                  "Metadados sem domain_id ou dataset_id: "
-                  + json.dumps(meta, ensure_ascii=False)
-              )
+              raise RuntimeError("Metadados incompletos: " + json.dumps(serie))
 
           domain_id = domain_ids[0]
+          print("Série:", serie.get("label"))
+          print("ID:", SERIES_ID, "| Domínio:", domain_id, "| Dataset:", dataset_id)
 
-          # 2. Consultar os dados da série
-          data_url = (
-              f"{BASE_URL}/domains/{domain_id}/datasets/{dataset_id}"
+          # 2. Converter JSON-stat com pyjstat, leitor recomendado na documentação BPstat
+          url_dados = (
+              f"{BASE_URL}/domains/{domain_id}/datasets/{dataset_id}/"
               f"?lang=PT&series_ids={SERIES_ID}"
           )
-          json_stat = pedir_json(data_url)
+          dataset = pyjstat.Dataset.read(url_dados)
+          df = dataset.write("dataframe")
 
-          try:
-              index_data = (
-                  json_stat["dimension"]["reference_date"]
-                  ["category"]["index"]
-              )
-              raw_values = json_stat["value"]
-          except (KeyError, TypeError) as exc:
-              raise RuntimeError(
-                  "Estrutura JSON-stat inesperada. "
-                  f"Chaves recebidas: {list(json_stat.keys())}"
-              ) from exc
+          if df.empty:
+              raise RuntimeError("BPstat devolveu uma tabela sem observações.")
 
-          datas = obter_datas(index_data)
-          valores = obter_valores(raw_values, len(datas))
-
-          if len(datas) != len(valores):
-              raise RuntimeError(
-                  f"Quantidade diferente: {len(datas)} datas e "
-                  f"{len(valores)} valores."
-              )
-
-          # 3. Encontrar a data-base
-          if BASE_DATE not in datas:
-              raise RuntimeError(
-                  f"Data-base {BASE_DATE} não encontrada. "
-                  f"Primeiras datas: {datas[:10]}"
-              )
-
-          idx_base = datas.index(BASE_DATE)
-          valor_base = valores[idx_base]
-
-          if valor_base is None:
-              raise RuntimeError(f"Valor da data-base {BASE_DATE} está vazio.")
-
-          # 4. Encontrar o último valor publicado
-          ultimo_idx = next(
-              (
-                  i for i in range(len(valores) - 1, -1, -1)
-                  if valores[i] is not None
-              ),
+          print("Colunas devolvidas:", list(df.columns))
+          colunas = {str(c).strip().lower(): c for c in df.columns}
+          coluna_data = next(
+              (colunas[n] for n in ("date", "data", "reference_date") if n in colunas),
               None,
           )
+          coluna_valor = colunas.get("value")
 
-          if ultimo_idx is None or ultimo_idx <= idx_base:
-              raise RuntimeError("Não existem valores posteriores à data-base.")
+          if coluna_data is None or coluna_valor is None:
+              raise RuntimeError(
+                  "Não encontrei as colunas de data e value. "
+                  f"Colunas: {list(df.columns)}; amostra: "
+                  f"{df.head(5).to_dict('records')}"
+              )
 
-          indice_base = float(valor_base)
-          ultimo_indice = float(valores[ultimo_idx])
+          df = df[[coluna_data, coluna_valor]].copy()
+          df.columns = ["data", "valor"]
+          df["data"] = pd.to_datetime(df["data"], errors="coerce")
+          df["valor"] = pd.to_numeric(df["valor"], errors="coerce")
+          df = df.dropna(subset=["data", "valor"]).sort_values("data")
 
-          if indice_base == 0:
-              raise RuntimeError("O índice da data-base é zero.")
+          if df.empty:
+              raise RuntimeError("Não foi possível converter as datas e os valores.")
 
-          # 5. Calcular o fator de inflação acumulada
+          # 3. Calcular janeiro de 1999 até à observação mais recente
+          base = df.loc[df["data"] == DATA_BASE]
+          if base.empty:
+              raise RuntimeError(
+                  f"Data-base {DATA_BASE.date()} não encontrada. "
+                  f"Primeiras datas: {df['data'].head(5).astype(str).tolist()}"
+              )
+
+          ultima = df.iloc[-1]
+          indice_base = float(base.iloc[-1]["valor"])
+          ultimo_indice = float(ultima["valor"])
+          if indice_base <= 0:
+              raise RuntimeError("Índice de janeiro de 1999 inválido.")
+
           fator = round(ultimo_indice / indice_base, 4)
           percentual = (fator - 1) * 100
           percentual_texto = f"+{percentual:.2f}%".replace(".", ",")
@@ -160,27 +118,34 @@ jobs:
               "percentualTexto": percentual_texto,
           }
 
-          # 6. Gravar o ficheiro JSON
-          OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
+          # 4. Auditoria visível no log do Actions
+          print("----- AUDITORIA DO CÁLCULO -----")
+          print("Data-base:", base.iloc[-1]["data"].date())
+          print("Índice-base:", indice_base)
+          print("Última data publicada:", ultima["data"].date())
+          print("Último índice:", ultimo_indice)
+          print("Fator calculado:", fator)
+          print("Percentual acumulado:", percentual_texto)
+          print("--------------------------------")
 
-          with OUTPUT_FILE.open("w", encoding="utf-8") as ficheiro:
-              json.dump(resultado, ficheiro, indent=2, ensure_ascii=False)
-              ficheiro.write("\n")
+          FICHEIRO.parent.mkdir(parents=True, exist_ok=True)
+          with FICHEIRO.open("w", encoding="utf-8") as f:
+              json.dump(resultado, f, indent=2, ensure_ascii=False)
+              f.write("\n")
 
-          print(f"Atualizado com sucesso até {datas[ultimo_idx]}")
+          print("config.json atualizado:")
           print(json.dumps(resultado, ensure_ascii=False, indent=2))
           PYTHON
 
-      - name: Gravar alteração em docs/config.json
+      - name: Commit e push se existirem alterações
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
-
           git add docs/config.json
 
           if ! git diff --cached --quiet; then
             git commit -m "chore: atualizar inflação mensal via BPstat"
             git push
           else
-            echo "Não existem alterações a gravar."
+            echo "O config.json já contém os valores atuais; sem novo commit."
           fi
