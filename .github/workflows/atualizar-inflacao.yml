@@ -1,196 +1,158 @@
+#!/usr/bin/env python3
+"""Atualiza docs/config.json com o IPC obtido no BPstat."""
 
-name: Atualizar Inflação BPstat (Mensal)
+import json
+import urllib.request
+from pathlib import Path
 
-on:
-  schedule:
-    # Executa no dia 15 de cada mês às 10:00 UTC
-    - cron: '0 10 15 * *'
+SERIES_ID = "12559545"
+BASE_URL = "https://bpstat.bportugal.pt/data/v1"
+OUTPUT_FILE = Path("docs/config.json")
+BASE_DATE = "1999-01-31"
 
-  # Permite execução manual na aba Actions
-  workflow_dispatch:
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (compatible; GitHubActions/1.0)",
+    "Accept": "application/json",
+}
 
-permissions:
-  contents: write
 
-jobs:
-  atualizar-config:
-    runs-on: ubuntu-latest
+def pedir_json(url):
+    request = urllib.request.Request(url, headers=HEADERS)
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.loads(response.read().decode("utf-8"))
 
-    steps:
-      - name: Fazer checkout do repositório
-        uses: actions/checkout@v4
 
-      - name: Consultar API do Banco de Portugal e atualizar docs/config.json
-        run: |
-          python3 - << 'EOF'
-          import json
-          import urllib.request
-          from pathlib import Path
+def obter_datas(index_data):
+    """Aceita category.index em formato lista ou dicionário."""
+    if isinstance(index_data, list):
+        return index_data
 
-          FICHEIRO_JSON = "docs/config.json"
-          SERIES_ID = "12559545"
+    if isinstance(index_data, dict):
+        return sorted(index_data, key=lambda item: index_data[item])
 
-          BASE_URL = "https://bpstat.bportugal.pt/data/v1"
+    raise RuntimeError(
+        "Formato inesperado em reference_date.category.index: "
+        f"{type(index_data).__name__}"
+    )
 
-          HEADERS = {
-              "User-Agent": "Mozilla/5.0",
-              "Accept": "application/json"
-          }
 
-          def pedir_json(url):
-              req = urllib.request.Request(
-                  url,
-                  headers=HEADERS
-              )
+def obter_valores(values, quantidade):
+    """Normaliza os valores JSON-stat para uma lista."""
+    if isinstance(values, list):
+        return values
 
-              with urllib.request.urlopen(req, timeout=30) as resp:
-                  return json.loads(
-                      resp.read().decode("utf-8")
-                  )
+    if isinstance(values, dict):
+        # JSON-stat pode representar posições como chaves em texto.
+        try:
+            return [values.get(str(i)) for i in range(quantidade)]
+        except (TypeError, KeyError) as exc:
+            raise RuntimeError("Não foi possível normalizar os valores.") from exc
 
-          # 1. Obter metadados da série
-          meta_url = (
-              f"{BASE_URL}/series/"
-              f"?lang=PT&series_ids={SERIES_ID}"
-          )
+    raise RuntimeError(
+        f"Formato inesperado em json_stat['value']: {type(values).__name__}"
+    )
 
-          metadados = pedir_json(meta_url)
 
-          if not metadados:
-              raise RuntimeError("A API não devolveu metadados.")
+def main():
+    # 1. Metadados da série
+    meta_url = (
+        f"{BASE_URL}/series/"
+        f"?lang=PT&series_ids={SERIES_ID}"
+    )
+    metadados = pedir_json(meta_url)
 
-          meta = metadados[0]
+    if not isinstance(metadados, list) or not metadados:
+        raise RuntimeError(
+            f"Resposta inesperada ao consultar metadados: {metadados!r}"
+        )
 
-          domain_id = meta["domain_ids"][0]
-          dataset_id = meta["dataset_id"]
+    meta = metadados[0]
+    domain_ids = meta.get("domain_ids") or []
+    dataset_id = meta.get("dataset_id")
 
-          # 2. Obter os dados históricos
-          data_url = (
-              f"{BASE_URL}/domains/{domain_id}/"
-              f"datasets/{dataset_id}"
-              f"?lang=PT&series_ids={SERIES_ID}"
-          )
+    if not domain_ids or not dataset_id:
+        raise RuntimeError(
+            "Metadados sem domain_id ou dataset_id. "
+            f"Campos recebidos: {list(meta.keys())}"
+        )
 
-          json_stat = pedir_json(data_url)
+    domain_id = domain_ids[0]
 
-          # 3. Extrair datas e valores
-          categorias = (
-              json_stat["dimension"]
-              ["reference_date"]
-              ["category"]["index"]
-          )
+    # 2. Dados da série
+    data_url = (
+        f"{BASE_URL}/domains/{domain_id}/datasets/{dataset_id}"
+        f"?lang=PT&series_ids={SERIES_ID}"
+    )
+    json_stat = pedir_json(data_url)
 
-          # Ordenar as datas pela posição no JSON-stat
-          datas_ordenadas = sorted(
-              categorias.keys(),
-              key=lambda data: categorias[data]
-          )
+    try:
+        index_data = (
+            json_stat["dimension"]["reference_date"]
+            ["category"]["index"]
+        )
+        raw_values = json_stat["value"]
+    except (KeyError, TypeError) as exc:
+        raise RuntimeError(
+            "Estrutura JSON-stat diferente da esperada. "
+            f"Chaves de topo recebidas: {list(json_stat.keys())}"
+        ) from exc
 
-          valores_originais = json_stat["value"]
+    datas = obter_datas(index_data)
+    valores = obter_valores(raw_values, len(datas))
 
-          if isinstance(valores_originais, dict):
-              valores = [
-                  valores_originais.get(str(i))
-                  for i in range(len(datas_ordenadas))
-              ]
-          else:
-              valores = valores_originais
+    if len(datas) != len(valores):
+        raise RuntimeError(
+            f"Datas ({len(datas)}) e valores ({len(valores)}) "
+            "têm quantidades diferentes."
+        )
 
-          if len(valores) != len(datas_ordenadas):
-              raise RuntimeError(
-                  "Número de datas diferente do número de valores."
-              )
+    # 3. Encontrar a data-base e o último valor publicado
+    if BASE_DATE not in datas:
+        raise RuntimeError(
+            f"Data-base {BASE_DATE} não encontrada. "
+            f"Primeiras datas recebidas: {datas[:5]}"
+        )
 
-          # 4. Localizar Janeiro de 1999
-          data_base = "1999-01-31"
+    idx_base = datas.index(BASE_DATE)
+    indice_base_raw = valores[idx_base]
 
-          if data_base not in datas_ordenadas:
-              raise RuntimeError(
-                  f"Data de referência {data_base} não encontrada."
-              )
+    if indice_base_raw is None:
+        raise RuntimeError(f"Índice da data-base {BASE_DATE} está vazio.")
 
-          idx_1999 = datas_ordenadas.index(data_base)
+    ultimo_idx = next(
+        (i for i in range(len(valores) - 1, -1, -1)
+         if valores[i] is not None),
+        None,
+    )
 
-          indice_1999 = valores[idx_1999]
+    if ultimo_idx is None or ultimo_idx <= idx_base:
+        raise RuntimeError("Não existem dados posteriores à data-base.")
 
-          if indice_1999 is None:
-              raise RuntimeError(
-                  "Índice de Janeiro de 1999 não disponível."
-              )
+    indice_base = float(indice_base_raw)
+    ultimo_indice = float(valores[ultimo_idx])
 
-          # 5. Identificar o último índice publicado
-          ultimo_idx = next(
-              (
-                  i for i in range(len(valores) - 1, -1, -1)
-                  if valores[i] is not None
-              ),
-              None
-          )
+    if indice_base == 0:
+        raise RuntimeError("O índice da data-base é zero; cálculo impossível.")
 
-          if ultimo_idx is None or ultimo_idx <= idx_1999:
-              raise RuntimeError(
-                  "Não existem dados históricos suficientes."
-              )
+    # 4. Calcular o fator e a percentagem acumulada
+    fator = round(ultimo_indice / indice_base, 4)
+    percentual = (fator - 1) * 100
+    percentual_texto = f"+{percentual:.2f}%".replace(".", ",")
 
-          ultimo_indice = float(valores[ultimo_idx])
-          indice_1999 = float(indice_1999)
+    resultado = {
+        "fatorInflacaoEuro": fator,
+        "percentualTexto": percentual_texto,
+    }
 
-          if indice_1999 == 0:
-              raise RuntimeError("Índice de referência inválido.")
+    # 5. Gravar JSON
+    OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with OUTPUT_FILE.open("w", encoding="utf-8") as ficheiro:
+        json.dump(resultado, ficheiro, indent=2, ensure_ascii=False)
+        ficheiro.write("\\n")
 
-          # 6. Calcular inflação acumulada
-          fator = round(
-              ultimo_indice / indice_1999,
-              4
-          )
+    print(f"Atualizado com sucesso até {datas[ultimo_idx]}")
+    print(json.dumps(resultado, ensure_ascii=False, indent=2))
 
-          percentual = (fator - 1) * 100
 
-          percentual_texto = (
-              f"+{percentual:.2f}%"
-              .replace(".", ",")
-          )
-
-          resultado = {
-              "fatorInflacaoEuro": fator,
-              "percentualTexto": percentual_texto
-          }
-
-          # 7. Atualizar config.json
-          caminho = Path(FICHEIRO_JSON)
-          caminho.parent.mkdir(
-              parents=True,
-              exist_ok=True
-          )
-
-          with caminho.open("w", encoding="utf-8") as f:
-              json.dump(
-                  resultado,
-                  f,
-                  indent=2,
-                  ensure_ascii=False
-              )
-              f.write("\n")
-
-          print(
-              f"Atualização concluída: "
-              f"{datas_ordenadas[ultimo_idx]}"
-          )
-
-          print(resultado)
-
-          EOF
-
-      - name: Gravar alteração em docs/config.json
-        run: |
-          git config --local user.email "github-actions[bot]@users.noreply.github.com"
-          git config --local user.name "github-actions[bot]"
-
-          git add docs/config.json
-
-          if ! git diff --cached --quiet; then
-            git commit -m "chore: atualizar inflação mensal via BPstat"
-            git push
-          else
-            echo "Não existem alterações a gravar."
-          fi
+if __name__ == "__main__":
+    main()
