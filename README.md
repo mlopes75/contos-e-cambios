@@ -75,4 +75,8 @@ Os valores, cotações cambiais, preços do ouro e cálculos de correção monet
 
 ## 📄 Licença
 
-Este projeto é de código aberto e está disponível sob a licença [MIT](LICENSE).
+Copyright (C) 2026 **Marcos Lopes** (`mlopes75`)
+
+Este projeto está licenciado sob a **GNU Affero General Public License v3.0 (AGPL-3.0)** — consulta o ficheiro [LICENSE](LICENSE) para mais detalhes.
+
+> **Resumo da AGPL-3.0:** És livre de usar, estudar, partilhar e modificar este software. Contudo, se distribuíres versões modificadas ou disponibilizares este software através de uma rede/servidor web para outros utilizadores, **és obrigado a disponibilizar o código-fonte completo sob a mesma licença AGPL-3.0**.
